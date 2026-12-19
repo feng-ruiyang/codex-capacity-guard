@@ -1,0 +1,15 @@
+{
+  "name": "quota-steer",
+  "version": "1.0.0",
+  "description": "按当前对话设置 Codex 剩余额度下限，达到下限时提醒模型尽快收尾。",
+  "skills": "./skills/",
+  "hooks": "./hooks/hooks.json",
+  "interface": {
+    "displayName": "额度收尾",
+    "shortDescription": "发送「额度下限 40」即可设置提醒",
+    "longDescription": "支持周额度、5 小时额度和两者任一。仅在本地检查，不中断任务，不购买或重置额度。",
+    "category": "Productivity",
+    "capabilities": ["skills"],
+    "defaultPrompt": ["额度下限 40", "额度状态", "关闭额度提醒"]
+  }
+}

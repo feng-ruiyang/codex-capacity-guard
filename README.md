@@ -1,3 +1,5 @@
+> **本分支新增 [额度收尾 · Quota Steer](./quota-steer/README.md)**。在目标对话发送 `额度下限 40`，到线时自动提醒模型尽快结束工作。请使用 [quota-steer 子目录](./quota-steer/) 的安装器。下方为上游原版说明。
+
 # 使いすぎ防止モード（Capacity Guard）
 
 利用者が指定した残量条件で新しい作業を増やすのを止め、進行中の処理を安全な区切りまで収めてcheckpointを残すCodexスキルです。
