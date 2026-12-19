@@ -1,4 +1,4 @@
-> **本分支新增 [额度收尾 · Quota Steer](./quota-steer/README.md)**。在目标对话发送 `额度下限 40`，到线时自动提醒模型尽快结束工作。请使用 [quota-steer 子目录](./quota-steer/) 的安装器。下方为上游原版说明。
+> **本分支新增 [额度收尾 · Quota Steer](./quota-steer/README.md)**。在终端运行 `quota-steer set 40`，到线时自动提醒模型尽快结束工作。请使用 [quota-steer 子目录](./quota-steer/) 的安装器。下方为上游原版说明。
 
 # 使いすぎ防止モード（Capacity Guard）
 

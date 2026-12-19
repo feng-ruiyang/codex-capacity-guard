@@ -1,21 +1,42 @@
 # 额度收尾 · Quota Steer
 
-给 **ChatGPT 桌面版中的本机 Codex 任务** 或 Codex CLI 设置剩余额度下限。每个对话独立，默认关闭。假设周额度还剩 45%，单独发送 `额度下限 40`，再正常发任务。读数降至 40% 或更低时，插件给这一轮的模型追加一次原话。
+给 **ChatGPT 桌面版中的本机 Codex 任务** 或 Codex CLI 设置剩余额度下限。每个对话独立，默认关闭。假设周额度还剩 45%，在终端运行 `quota-steer set 40`，再正常发任务。读数降至 40% 或更低时，插件给这一轮的模型追加一次原话。
 
 > 模型额度达到下限，请尽快结束工作
 
 这是收尾提醒。模型仍可能执行收尾操作，实际剩余量可能低于目标值。如果必须留出 40%，可以按任务实际消耗把提醒提前几个百分点。
 
-## 安装与验证
+## 终端使用
 
-适用于支持插件 Hooks 的本机 Codex。需要 macOS 或 Linux、Python 3.9+，无需 pip 或 API 密钥。已在 macOS、Python 3.9 和 Codex CLI 0.178.0-alpha.5 上测试。普通网页聊天、手机和云端任务没有本机脚本，无法用这份安装包监控。
+macOS 和 Linux，Python 3.9+，需要支持插件 Hooks 的本机 Codex。已在 macOS、Python 3.9 和 Codex CLI 0.178.0-alpha.5 上测试。不需要 API 密钥。网页聊天、手机和云端任务无法运行这份本机插件。
 
-1. 保留整个 `quota-steer` 文件夹。若插件已经安装，从第 2 步开始。首次安装在 macOS 双击文件夹内的 **安装.command**，也可以在该目录运行 `bash install.sh`。若从 GitHub 获取，请使用本分支的 `quota-steer/` 子目录，仓库顶层安装器属于上游项目。
-2. 打开 **设置 → Hooks（钩子）**，在 **额度收尾** 下检查并信任 `UserPromptSubmit`、`PreToolUse`、`PostToolUse`。三项都调用 `python3 -I -B "…/hooks/guard.py"`。CLI 可以使用 `/hooks`。安装器不会替你授予信任。
-3. 在新对话里单独发送 `额度状态`。看到带有「额度收尾」的本地反馈即表示命令被接收。设置和查询会拦截该行，界面有时显示 blocked，属于正常现象。若变成普通模型回复，请检查三个钩子是否启用且已信任，重开应用再测试。
-4. 单独发送 `额度下限 40`，看到「本对话已开启」后再发送任务。新会话可能暂时还没有额度读数，插件会在工作期间继续检查。已有任务运行时，如果客户端把控制消息排队，它会等到该消息实际提交时才生效。
+安装时在本目录运行 `bash install.sh`。GitHub 用户请进入分支的 `quota-steer/` 子目录，仓库顶层安装器属于上游项目。安装器把 `quota-steer` 链接到 `~/.local/bin`，请保留整个安装目录。若命令不在 PATH，执行 `export PATH="$HOME/.local/bin:$PATH"`。
 
-## 对话命令
+首次运行 `codex`，在交互终端输入 `/hooks`。检查并信任 `quota-steer` 的 `UserPromptSubmit`、`PreToolUse`、`PostToolUse` 三项，均应调用本插件的 `python3 -I -B "…/hooks/guard.py"`。若 macOS 只装了 ChatGPT 桌面版，可在终端运行 `/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex` 进入 CLI。安装器不会替你授予信任。信任后用新对话验证。
+
+~~~sh
+quota-steer doctor           # 检查钩子，全部就绪时退出码为 0
+quota-steer list             # 最近 10 个本机会话，显示时间、ID 和工作目录
+quota-steer set 40           # 周额度还剩 40% 时提醒
+quota-steer status           # 查看当前余量、下限和触发状态
+quota-steer off              # 取消
+~~~
+
+默认使用环境变量 `CODEX_THREAD_ID` 指向的会话。普通终端没有这个变量时，仅在当前目录匹配到唯一主会话时自动选择。若有多个对话，用 `-t` 指定完整 ID 或唯一前缀，或者显式用 `--latest` 选择最近更新的主会话。比如下面的前缀要替换成 `list` 显示的实际值。
+
+~~~sh
+quota-steer set 40 -t 01234567
+quota-steer status -t 01234567
+quota-steer off -t 01234567
+quota-steer set 20 --latest --window 5h
+quota-steer set 15 --latest --window any
+~~~
+
+`--window` 可选 `weekly`（默认）、`5h` 和 `any`（两个窗口中较低的有效余量）。命令直接读写本地设置，不向模型发送配置消息。已经加载并信任钩子的运行中对话会在下一次有效检查时看到修改。按最近活动选择时，其他会话可能更新得更快，控制同一个对话建议固定使用 ID。
+
+## 也可以直接在 Codex 对话中发命令
+
+单独发送 `quota-steer 40`、`quota-steer status` 或 `quota-steer off`。看到「额度收尾」的本地反馈即表示指令被接收。界面显示 blocked 表示这条配置消息已被本地拦截。若收到普通模型回复，请用 `quota-steer doctor` 检查，重新打开会话后再试。新会话可能暂时没有读数，插件会在工作期间继续检查。
 
 | 单独发一条消息 | 效果 |
 | --- | --- |
@@ -36,8 +57,8 @@
 
 ## 验证与卸载
 
-在本目录运行 `python3 -I -B tests/test_guard.py -v`。使用临时目录和合成数据，无需登录，不调用模型。测试涵盖 45% → 40%、直接跌破、按窗口识别、读数过期、原生回执校验、并发和一次性触发。
+在本目录运行 `python3 -I -B -m unittest discover -s tests -v`。使用临时目录和合成数据，无需登录，不调用模型。测试涵盖 45% → 40%、直接跌破、按窗口识别、读数过期、原生回执校验、并发和一次性触发。
 
-卸载时双击 **卸载.command** 或运行 `bash install.sh --remove`。卸载仅移除本插件和专用的本地市场，Codex 可能保留历史状态。若需要清除某个对话的设置，先在该对话发送 `关闭额度提醒`。
+卸载时运行 `bash install.sh --remove`。卸载仅移除本插件、配套命令链接和专用的本地市场，Codex 可能保留历史状态。若需要清除某个对话的设置，先在该对话发送 `关闭额度提醒`。
 
 基于 [BrumeLight 的 Capacity Guard](https://github.com/brumelight/codex-capacity-guard) 的插件结构改造，保留 MIT 许可。实现参考 [插件打包](https://developers.openai.com/plugins/build/plugins)、[Codex Hooks](https://developers.openai.com/codex/hooks/) 和 [App Server](https://developers.openai.com/codex/app-server/)。

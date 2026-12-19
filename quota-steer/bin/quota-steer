@@ -1,0 +1,184 @@
+#!/usr/bin/env -S python3 -IB
+"""Control the one-shot per-thread guard from a local terminal."""
+import argparse
+import datetime as dt
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import signal
+import subprocess
+import sys
+import time
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "plugin" / "hooks"))
+import guard
+
+HOME = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex").resolve()
+# Codex uses the sanitized plugin@marketplace key as its plugin data directory.
+DATA = HOME / "plugins" / "data" / "quota-steer-quota-steer-local"
+MODES = {"weekly": "周", "5h": "5h", "any": "任一"}
+ID = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$", re.I)
+
+
+def sessions():
+    rows = []
+    for path in (HOME / "sessions").glob("*/*/*/rollout-*.jsonl"):
+        m = ID.search(path.stem)
+        if m and not path.is_symlink():
+            try:
+                rows.append((path.stat().st_mtime, m[0], path))
+            except OSError:
+                continue
+    for modified, sid, path in sorted(rows, reverse=True):
+        try:
+            with path.open("rb") as f:
+                header = json.loads(f.readline(2**20))
+            payload = header["payload"]
+            if header.get("type") != "session_meta" or payload.get("id") != sid:
+                continue
+            source = payload.get("source")
+            if isinstance(source, dict) and "subagent" in source:
+                continue
+            cwd = payload.get("cwd") or ""
+            if isinstance(cwd, str):
+                yield sid, path, cwd, modified
+        except (OSError, ValueError, KeyError, AttributeError, TypeError):
+            continue
+
+
+def select_thread(args):
+    if args.latest:
+        row = next(sessions(), None)
+        if row:
+            return row
+        raise ValueError("找不到本机 Codex 对话。")
+    target = args.thread or os.environ.get("CODEX_THREAD_ID")
+    if target:
+        candidates = [row for row in sessions() if row[0].startswith(target.lower())]
+    else:
+        candidates = [row for row in sessions() if row[2] == str(Path.cwd())]
+    if len(candidates) != 1:
+        raise ValueError("未匹配到唯一对话。用 quota-steer list 查看，再传 --thread ID 或 --latest。")
+    return candidates[0]
+
+
+def codex_path():
+    exe = shutil.which("codex")
+    if exe:
+        return exe
+    for name in ("ChatGPT", "Codex"):
+        folder = Path("/Applications") / (name + ".app") / "Contents" / "Resources"
+        for path in (folder / "codex-cli/CodexCLI.app/Contents/MacOS/codex", folder / "codex"):
+            if path.is_file():
+                return str(path)
+    raise ValueError("找不到 Codex CLI。")
+
+
+def doctor():
+    # Query the CLI for trust state. Never edit config.toml or enable hook trust.
+    def timed_out(*_):
+        raise TimeoutError("Codex 未在 10 秒内返回钩子状态")
+    signal.signal(signal.SIGALRM, timed_out)
+    with subprocess.Popen([codex_path(), "app-server", "--stdio"], text=True,
+                          stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as proc:
+        try:
+            signal.alarm(10)
+            messages = [
+                dict(id=1,method="initialize",params={"clientInfo":{"name":"quota_steer","version":"1.1.0"}}),
+                dict(method="initialized"),
+                dict(id=2,method="hooks/list",params={"cwds":[str(Path.cwd())]}),
+            ]
+            for msg in messages:
+                proc.stdin.write(json.dumps(msg) + "\n")
+            proc.stdin.flush()
+            for line in proc.stdout:
+                result = json.loads(line)
+                if result.get("id") == 2:
+                    break
+            else:
+                raise ValueError("Codex 未返回钩子列表。")
+        finally:
+            signal.alarm(0)
+            proc.kill()
+    entries = result.get("result", {}).get("data", [])
+    hooks = [h for e in entries for h in e.get("hooks", [])
+             if h.get("pluginId") == "quota-steer@quota-steer-local"]
+    ready = set()
+    for h in hooks:
+        name = h["eventName"]
+        trust = h.get("trustStatus") if h.get("enabled") else "disabled"
+        print(f"{name:18} {trust}")
+        if trust in ("trusted", "managed"):
+            ready.add(name)
+    if not hooks:
+        print("未检测到插件，请运行安装目录里的 bash install.sh。")
+    elif ready != {"userPromptSubmit", "preToolUse", "postToolUse"}:
+        print("未就绪。运行 codex，在交互界面输入 /hooks，检查并信任 quota-steer 的三项钩子。")
+    else:
+        print("钩子已就绪。若是刚安装，请在新对话里验证。")
+        return 0
+    return 1
+
+
+def main():
+    parser = argparse.ArgumentParser(prog="quota-steer",description="为本机 Codex 对话设置一次性剩余额度提醒")
+    commands = parser.add_subparsers(dest="action",required=True)
+    commands.add_parser("doctor",help="检查三个钩子的信任状态")
+    ls = commands.add_parser("list",help="按最近活动列出本机对话")
+    ls.add_argument("-n","--limit",type=int,default=10)
+    for action,desc in (("set","设置剩余百分比下限"),("status","查看额度和提醒状态"),("off","撤销设置")):
+        p = commands.add_parser(action,help=desc)
+        choice = p.add_mutually_exclusive_group()
+        choice.add_argument("-t","--thread",help="会话 UUID 或唯一前缀")
+        choice.add_argument("--latest",action="store_true",help="最近更新的本机主对话")
+        if action == "set":
+            p.add_argument("percent",type=int,help="剩余百分比，1–99")
+            p.add_argument("-w","--window",choices=MODES,default="weekly",help="默认 weekly，any 取两个窗口中较低余量")
+    args = parser.parse_args()
+    if args.action == "doctor":
+        return doctor()
+    if args.action == "list":
+        if args.limit < 1:
+            parser.error("--limit 必须是正整数")
+        for i,(sid,_,cwd,ts) in enumerate(sessions()):
+            if i >= args.limit:
+                break
+            display = "".join(c if c.isprintable() else "?" for c in cwd)
+            print(dt.datetime.fromtimestamp(ts).strftime("%m-%d %H:%M"),sid,display)
+        return 0
+
+    if args.action == "set" and not 1 <= args.percent <= 99:
+        parser.error("下限必须是 1–99 的整数")
+    sid,path,_,_ = select_thread(args)
+    print(sid)
+    if args.action == "status":
+        state = DATA / (sid + ".json")
+        settings = json.loads(state.read_text()) if state.is_file() else {}
+        mode = settings.get("mode", "周")
+        print(guard.describe(guard.observe(path,sid,mode,time.time())))
+        if not settings:
+            print("提醒已关闭。")
+        else:
+            sent = settings.get("sent")
+            status = "发送结果待确认" if sent == "pending" else f"已提醒一次（{sent}）" if sent else "等待触发"
+            print(f"{mode} · 下限 {settings['threshold']}% · {status}")
+        return 0
+
+    prompt = "quota-steer off" if args.action == "off" else f"quota-steer {args.percent} {args.window}"
+    result = guard.handle(dict(session_id=sid,transcript_path=str(path),hook_event_name="UserPromptSubmit",
+                               prompt=prompt), DATA, HOME)
+    print(result["reason"].replace("下次普通请求","下一次有效检查"))
+    if args.action == "set":
+        print("可用 quota-steer doctor 核实钩子是否就绪。")
+    return 0
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except (ValueError, OSError, KeyError, TypeError, AttributeError) as exc:
+        print("quota-steer:",exc,file=sys.stderr)
+        sys.exit(2)
