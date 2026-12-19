@@ -72,6 +72,50 @@ class TestCLI(unittest.TestCase):
         self.assertIn("5h",self.cli("status","--latest"))
         self.assertEqual(len(self.cli("list").splitlines()),2)
 
+    def fire(self):
+        value = subprocess.check_output([sys.executable,"-IB",str(HOOK)],
+            input=json.dumps(dict(session_id=SID,transcript_path=str(self.path),hook_event_name="PreToolUse")),
+            env=dict(self.env,PLUGIN_DATA=str(self.data)),text=True)
+        return json.loads(value).get("hookSpecificOutput",{}).get("additionalContext")
+
+    def test_custom_and_replacement(self):
+        self.cli("set","40","--latest","--message","第一版")
+        custom = "完成当前检查后总结。\n保留 40% 和 $HOME，别运行 $(echo hello)"
+        self.cli("message","--latest",custom)
+        self.assertIn(custom,self.cli("status"))
+        self.assertIsNone(self.fire())
+        self.sample(self.path,60)
+        self.assertEqual(self.fire(),custom)
+        self.cli("message","修改文案无需重新触发")
+        self.assertIsNone(self.fire())
+        self.assertIn("已提醒",self.cli("status"))
+        self.cli("set","40")
+        self.assertEqual(self.fire(),"修改文案无需重新触发")
+
+    def test_global_and_reset(self):
+        self.cli("message","--global","全局收尾")
+        self.assertIn("全局收尾",self.cli("message"))
+        self.assertIn("已关闭",self.cli("status"))
+        self.cli("set","40","-m","局部收尾")
+        self.assertIn("局部收尾",self.cli("message"))
+        self.assertIn("全局收尾",self.cli("message","--reset"))
+        self.sample(self.path,63)
+        self.assertEqual(self.fire(),"全局收尾")
+        self.cli("message","--global","--reset")
+        self.assertIn("模型额度达到下限",self.cli("message"))
+
+    def test_invalid_and_preview(self):
+        self.cli("set","40","-m","完整保留")
+        for bad in (""," ","\x1b[1m","\t","a"*2001,"额度下限 25","quota-steer off"):
+            self.cli("set","15","-m",bad,ok=False)
+        self.cli("message","--reset","文本",ok=False)
+        self.assertIn("完整保留",self.cli("test","--latest"))
+        self.assertIn("40%",self.cli("status"))
+        self.sample(self.path,60)
+        self.assertEqual(self.fire(),"完整保留")
+        self.cli("off")
+        self.assertIn("内置",self.cli("message"))
+
     def test_validation(self):
         self.cli("set","-1",ok=False)
         self.cli("set","101",ok=False)

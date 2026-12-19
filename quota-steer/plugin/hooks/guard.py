@@ -115,6 +115,47 @@ def atomic_save(path, data):
             temp.unlink(missing_ok=True)
 
 
+def validate_message(value):
+    if not isinstance(value, str) or not value.strip() or len(value) > 2000:
+        raise ValueError("Steer 文案不能为空，最多 2000 个字符。")
+    if any(unicodedata.category(ch) in ("Cc", "Cs") and ch not in "\n\t" for ch in value):
+        raise ValueError("Steer 文案含有不可用的控制字符。")
+    if control(value):
+        raise ValueError("请使用自然语言，避免把额度控制命令当作 Steer 文案。")
+    return value
+
+
+def message_path(data, sid):
+    return data / (f"{sid}.message.json" if sid else ".default-message.json")
+
+
+def save_message(data, sid, text):
+    target = message_path(data, sid)
+    if text is None:
+        target.unlink(missing_ok=True)
+    else:
+        atomic_save(target, {"text": validate_message(text)})
+
+
+def resolve_message(data, sid):
+    scopes = [(sid, "会话"), (None, "全局")] if sid else [(None, "全局")]
+    for scope, label in scopes:
+        try:
+            configured = json.loads(message_path(data, scope).read_text())
+            return validate_message(configured["text"]), label
+        except (OSError, ValueError, TypeError, KeyError):
+            continue
+    return NOTICE, "内置"
+
+
+@contextlib.contextmanager
+def locked(data, sid):
+    data.mkdir(mode=0o700, parents=True, exist_ok=True)
+    with (data / ((sid or ".default") + ".lock")).open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        yield
+
+
 def describe(reading):
     if reading is None:
         return "尚无有效读数，等待本对话更新额度"
@@ -202,7 +243,7 @@ class LocalServer:
                 return msg.get("result")
 
 
-def send_native(home, sid, turn):
+def send_native(home, sid, turn, message=NOTICE):
     """Only steer a matching active turn; never resume, enqueue, start or interrupt."""
     if not isinstance(turn, str) or not VALID_ID.fullmatch(turn):
         return False
@@ -212,18 +253,18 @@ def send_native(home, sid, turn):
             return False
         with contextlib.closing(LocalServer(path)) as server:
             if not server.request(1, "initialize", {
-                    "clientInfo": {"name": "quota_steer", "version": "1.0.0"}}):
+                    "clientInfo": {"name": "quota_steer", "version": "1.2.0"}}):
                 return False
             server.send({"method": "initialized"})
             result = server.request(2, "turn/steer", {
                 "threadId": sid, "expectedTurnId": turn,
-                "input": [{"type": "text", "text": NOTICE}]})
+                "input": [{"type": "text", "text": message}]})
             return isinstance(result, dict) and result.get("turnId") == turn
     except (OSError, EOFError, ValueError, AttributeError, RecursionError):
         return False
 
 
-def handle(event, data, home, native=send_native):
+def handle(event, data, home, native=send_native, *, custom_message=None):
     name = event.get("hook_event_name")
     sid = event.get("session_id")
     if name not in EVENTS or event.get("agent_id") or not sid or not VALID_ID.fullmatch(sid):
@@ -234,13 +275,14 @@ def handle(event, data, home, native=send_native):
         return reply(USAGE)
     if not cmd and not path.exists():
         return {}
-    data.mkdir(mode=0o700, parents=True, exist_ok=True)
-    with (data / (sid + ".lock")).open("a") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
+    with locked(data, sid):
         if cmd == ("off",):
             path.unlink(missing_ok=True)
+            save_message(data, sid, None)
             return reply("本对话已关闭额度提醒。")
         if cmd and cmd[0] == "set":
+            if custom_message is not None:
+                save_message(data, sid, custom_message)
             state = {"threshold": cmd[1], "mode": cmd[2]}
             atomic_save(path, state)
         elif path.exists():
@@ -270,15 +312,16 @@ def handle(event, data, home, native=send_native):
         if not low:
             return {}
         # Persist a claim before making a side-effecting RPC, under the per-chat lock.
+        message, _ = resolve_message(data, sid)
         native_ok = False
         if name != "UserPromptSubmit":
             atomic_save(path, {**state, "sent": "pending"})
-            native_ok = native(home, sid, event.get("turn_id"))
+            native_ok = native(home, sid, event.get("turn_id"), message)
         channel = "原生 Steer" if native_ok else "Hook"
         atomic_save(path, {**state, "sent": channel})
-        output = {"systemMessage": f"额度收尾 · {describe(reading)}，下限 {threshold}% · {channel} · {NOTICE}"}
+        output = {"systemMessage": f"额度收尾 · {describe(reading)}，下限 {threshold}% · {channel} · {message}"}
         if not native_ok:
-            output["hookSpecificOutput"] = {"hookEventName": name, "additionalContext": NOTICE}
+            output["hookSpecificOutput"] = {"hookEventName": name, "additionalContext": message}
         return output
 
 

@@ -51,7 +51,7 @@ class GuardTest(unittest.TestCase):
         self.assertEqual(self.run_hook(hook_event_name="PostToolUse"), {})
         self.assertEqual(self.prompt("继续"), {})
         self.assertIn("已提醒", self.prompt("额度状态")["reason"])
-        self.native.assert_called_once_with(self.home, "chat-A", "turn-1")
+        self.native.assert_called_once_with(self.home, "chat-A", "turn-1", guard.NOTICE)
 
     def test_skip_over(self):
         self.sample()

@@ -11,6 +11,7 @@ import signal
 import subprocess
 import sys
 import time
+import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "plugin" / "hooks"))
@@ -87,7 +88,7 @@ def doctor():
         try:
             signal.alarm(10)
             messages = [
-                dict(id=1,method="initialize",params={"clientInfo":{"name":"quota_steer","version":"1.1.0"}}),
+                dict(id=1,method="initialize",params={"clientInfo":{"name":"quota_steer","version":"1.2.0"}}),
                 dict(method="initialized"),
                 dict(id=2,method="hooks/list",params={"cwds":[str(Path.cwd())]}),
             ]
@@ -123,18 +124,65 @@ def doctor():
     return 1
 
 
+def show_message(sid):
+    text, source = guard.resolve_message(DATA, sid)
+    print(f"Steer（{source}） {text}")
+    return text
+
+
+def edit_message(args, sid):
+    if args.reset and args.text is not None:
+        raise ValueError("请在新文案和 --reset 之间选择一个。")
+    if args.reset or args.text is not None:
+        with guard.locked(DATA, sid):
+            guard.save_message(DATA, sid, args.text)
+    show_message(sid)
+    return 0
+
+
+def simulate(sid):
+    """Replay synthetic weekly usage in isolation. No live RPC or real state writes."""
+    text = show_message(sid)
+    with tempfile.TemporaryDirectory() as folder:
+        tmp = Path(folder).resolve()
+        path = tmp / "rollout-sim.jsonl"
+        event = dict(session_id="sim", transcript_path=str(path), turn_id="test")
+        guard.handle(dict(event, hook_event_name="UserPromptSubmit", prompt="quota-steer 40"),
+                     tmp, tmp, custom_message=text)
+        for remaining, expected in [(45, None), (40, text), (39, None)]:
+            window = dict(window_minutes=10080, used_percent=100-remaining, resets_at=time.time()+3600)
+            row = dict(type="event_msg", timestamp=dt.datetime.now(dt.timezone.utc).isoformat(),
+                       payload=dict(type="token_count", rate_limits=dict(limit_id="codex",primary=window)))
+            with path.open("a") as f:
+                print(json.dumps(row), file=f)
+            out = guard.handle(dict(event, hook_event_name="PreToolUse"), tmp, tmp, native=lambda *_: False)
+            actual = out.get("hookSpecificOutput", {}).get("additionalContext")
+            if actual != expected:
+                raise ValueError(f"模拟检查失败，剩余 {remaining}% 时的提醒与预期不符。")
+            print(f"模拟剩余 {remaining}%  " + ("触发一次" if actual else "未触发"))
+    print("本地模拟通过，未向真实会话发送消息。")
+    return 0
+
+
 def main():
     parser = argparse.ArgumentParser(prog="quota-steer",description="为本机 Codex 对话设置一次性剩余额度提醒")
     commands = parser.add_subparsers(dest="action",required=True)
     commands.add_parser("doctor",help="检查三个钩子的信任状态")
     ls = commands.add_parser("list",help="按最近活动列出本机对话")
     ls.add_argument("-n","--limit",type=int,default=10)
-    for action,desc in (("set","设置剩余百分比下限"),("status","查看额度和提醒状态"),("off","撤销设置")):
+    for action,desc in (("set","设置剩余百分比下限"),("status","查看额度和提醒状态"),("off","撤销设置"),
+                        ("message","查看、修改或重置 Steer 文案"),("test","模拟 45% → 40% → 39%，不发送真实消息")):
         p = commands.add_parser(action,help=desc)
         choice = p.add_mutually_exclusive_group()
         choice.add_argument("-t","--thread",help="会话 UUID 或唯一前缀")
         choice.add_argument("--latest",action="store_true",help="最近更新的本机主对话")
+        if action in ("message", "test"):
+            choice.add_argument("--global",dest="global_mode",action="store_true",help="使用全局默认文案")
+        if action == "message":
+            p.add_argument("text", nargs="?", help="新的 Steer 文案，省略则查看")
+            p.add_argument("--reset",action="store_true",help="清除自定义文案，恢复上一级默认值")
         if action == "set":
+            p.add_argument("-m","--message",help="本会话的自定义 Steer 文案")
             p.add_argument("percent",type=int,help="剩余百分比，1–99")
             p.add_argument("-w","--window",choices=MODES,default="weekly",help="默认 weekly，any 取两个窗口中较低余量")
     args = parser.parse_args()
@@ -152,12 +200,21 @@ def main():
 
     if args.action == "set" and not 1 <= args.percent <= 99:
         parser.error("下限必须是 1–99 的整数")
+    if args.action in ("message", "test"):
+        if args.global_mode or (args.action=="test" and not args.latest and not args.thread
+                                and not os.environ.get("CODEX_THREAD_ID")):
+            return simulate(None) if args.action=="test" else edit_message(args, None)
     sid,path,_,_ = select_thread(args)
     print(sid)
+    if args.action == "message":
+        return edit_message(args, sid)
+    if args.action == "test":
+        return simulate(sid)
     if args.action == "status":
         state = DATA / (sid + ".json")
         settings = json.loads(state.read_text()) if state.is_file() else {}
         mode = settings.get("mode", "周")
+        show_message(sid)
         print(guard.describe(guard.observe(path,sid,mode,time.time())))
         if not settings:
             print("提醒已关闭。")
@@ -169,9 +226,10 @@ def main():
 
     prompt = "quota-steer off" if args.action == "off" else f"quota-steer {args.percent} {args.window}"
     result = guard.handle(dict(session_id=sid,transcript_path=str(path),hook_event_name="UserPromptSubmit",
-                               prompt=prompt), DATA, HOME)
+                               prompt=prompt), DATA, HOME, custom_message=getattr(args, "message", None))
     print(result["reason"].replace("下次普通请求","下一次有效检查"))
     if args.action == "set":
+        show_message(sid)
         print("可用 quota-steer doctor 核实钩子是否就绪。")
     return 0
 
