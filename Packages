@@ -1,0 +1,17 @@
+Package: quota-steer
+Version: 1.2.1
+Section: utils
+Priority: optional
+Architecture: all
+Maintainer: Quota Steer <229669587+feng-ruiyang@users.noreply.github.com>
+Depends: python3 (>= 3.9)
+Installed-Size: 44
+Homepage: https://github.com/feng-ruiyang/codex-capacity-guard
+Description: Send a one-shot Codex reminder at a remaining quota threshold
+ Set weekly or five-hour quota thresholds for individual local Codex sessions.
+ Customise the reminder and simulate a threshold crossing without a model.
+ Run quota-steer setup as a regular user after installing Codex CLI.
+Filename: pool/quota-steer_1.2.1_all.deb
+Size: 16906
+SHA256: fd0005cefbfa1827b9e15b4eaafb4b06138456ab52e59c4d09eedd022223ddfa
+
