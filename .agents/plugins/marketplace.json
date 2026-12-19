@@ -1,20 +1,10 @@
 {
-  "name": "personal",
-  "interface": {
-    "displayName": "Personal"
-  },
-  "plugins": [
-    {
-      "name": "capacity-guard",
-      "source": {
-        "source": "local",
-        "path": "./"
-      },
-      "policy": {
-        "installation": "AVAILABLE",
-        "authentication": "ON_INSTALL"
-      },
-      "category": "Productivity"
-    }
-  ]
+  "name": "quota-steer-local",
+  "interface": {"displayName": "额度收尾 · 本地插件"},
+  "plugins": [{
+    "name": "quota-steer",
+    "source": {"source": "local", "path": "./quota-steer/plugin"},
+    "policy": {"installation": "AVAILABLE", "authentication": "ON_INSTALL"},
+    "category": "Productivity"
+  }]
 }

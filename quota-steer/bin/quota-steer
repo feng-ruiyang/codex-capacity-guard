@@ -8,6 +8,7 @@ from pathlib import Path
 import re
 import shutil
 import signal
+import shlex
 import subprocess
 import sys
 import time
@@ -17,6 +18,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "plugin" / "hooks"))
 import guard
 
+VERSION = (ROOT / "VERSION").read_text().strip()
 HOME = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex").resolve()
 # Codex uses the sanitized plugin@marketplace key as its plugin data directory.
 DATA = HOME / "plugins" / "data" / "quota-steer-quota-steer-local"
@@ -78,6 +80,27 @@ def codex_path():
     raise ValueError("找不到 Codex CLI。")
 
 
+def setup(remove):
+    """Install Codex components in the invoking user's profile, never in a package script."""
+    if os.geteuid() == 0 and os.environ.get("SUDO_UID", "0") != "0":
+        raise ValueError("请用普通用户执行 quota-steer setup，不要加 sudo。")
+    codex = codex_path()
+    selector = "quota-steer@quota-steer-local"
+    if remove:
+        steps = [["remove", selector], ["marketplace", "remove", "quota-steer-local"]]
+    else:
+        steps = [["marketplace", "add", str(ROOT)], ["add", selector]]
+    for args in steps:
+        result = subprocess.run([codex, "plugin", *args])
+        if result.returncode:
+            raise ValueError(f"注册或移除失败，已停止。请检查 {shlex.join([codex, 'plugin', *args])} 的输出。")
+    if remove:
+        print("已移除当前用户的插件和专用市场，系统软件包仍可单独卸载。")
+    else:
+        print("在 codex 中输入 /hooks 检查并信任三项钩子，然后运行 quota-steer doctor。")
+    return 0
+
+
 def doctor():
     # Query the CLI for trust state. Never edit config.toml or enable hook trust.
     def timed_out(*_):
@@ -88,7 +111,7 @@ def doctor():
         try:
             signal.alarm(10)
             messages = [
-                dict(id=1,method="initialize",params={"clientInfo":{"name":"quota_steer","version":"1.2.0"}}),
+                dict(id=1,method="initialize",params={"clientInfo":{"name":"quota_steer","version":VERSION}}),
                 dict(method="initialized"),
                 dict(id=2,method="hooks/list",params={"cwds":[str(Path.cwd())]}),
             ]
@@ -166,7 +189,10 @@ def simulate(sid):
 
 def main():
     parser = argparse.ArgumentParser(prog="quota-steer",description="为本机 Codex 对话设置一次性剩余额度提醒")
+    parser.add_argument("--version", action="version", version=f"quota-steer {VERSION}")
     commands = parser.add_subparsers(dest="action",required=True)
+    register = commands.add_parser("setup", help="为当前用户注册 Codex 插件，或用 --remove 注销")
+    register.add_argument("--remove", action="store_true", help="移除当前用户的插件注册")
     commands.add_parser("doctor",help="检查三个钩子的信任状态")
     ls = commands.add_parser("list",help="按最近活动列出本机对话")
     ls.add_argument("-n","--limit",type=int,default=10)
@@ -186,6 +212,8 @@ def main():
             p.add_argument("percent",type=int,help="剩余百分比，1–99")
             p.add_argument("-w","--window",choices=MODES,default="weekly",help="默认 weekly，any 取两个窗口中较低余量")
     args = parser.parse_args()
+    if args.action == "setup":
+        return setup(args.remove)
     if args.action == "doctor":
         return doctor()
     if args.action == "list":

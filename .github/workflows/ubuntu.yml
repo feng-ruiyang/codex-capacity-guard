@@ -1,0 +1,34 @@
+name: Ubuntu package test
+on:
+  push:
+    branches: [quota-steer]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  ubuntu:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 6
+    steps:
+      - name: Fetch this public revision, without credentials
+        run: |
+          git init -q
+          git fetch --depth=1 "https://github.com/$GITHUB_REPOSITORY.git" "$GITHUB_SHA"
+          git checkout -q --detach FETCH_HEAD
+      - name: Test CLI and build the Debian package
+        run: |
+          python3 -IB -m unittest discover -s quota-steer/tests -v
+          python3 -IB packaging/build.py "$RUNNER_TEMP/packages"
+          dpkg-deb --info "$RUNNER_TEMP"/packages/*.deb
+          dpkg-deb --contents "$RUNNER_TEMP"/packages/*.deb
+      - name: Install and remove the local deb
+        run: |
+          sudo apt install -y "$RUNNER_TEMP"/packages/*.deb
+          quota-steer --version
+          quota-steer test --global
+          dpkg -V quota-steer
+          sudo apt remove -y quota-steer
+          test ! -e /usr/bin/quota-steer
+      - name: Install from the signed public APT archive
+        if: hashFiles('packaging/verify-published.sh') != ''
+        run: bash packaging/verify-published.sh
